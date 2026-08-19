@@ -1,0 +1,2015 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>星穹弈 · 星尘版</title>
+    <style>
+        /* 样式保持不变，此处省略以节省篇幅，实际代码中完整保留 */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #020617; display: flex; justify-content: center; align-items: center; min-height: 100vh; overflow: hidden; touch-action: none; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; background: #020617; cursor: pointer; touch-action: none; }
+        #ui-overlay { position: absolute; top: 16px; left: 16px; right: 16px; display: none; justify-content: space-between; color: rgba(255,255,255,0.5); font-weight: bold; font-size: 0.9rem; pointer-events: none; z-index: 10; text-shadow: 0 0 20px rgba(0,0,0,0.8); }
+        #ui-overlay span { background: rgba(0,0,0,0.5); padding: 3px 14px; border-radius: 40px; backdrop-filter: blur(4px); border: 1px solid rgba(255,255,255,0.06); }
+        #ui-overlay .level-badge { color: #facc15; }
+        .restart-hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); color: rgba(255,255,255,0.1); font-size: 0.7rem; pointer-events: none; z-index: 10; letter-spacing: 1px; }
+        #epilogue-container { position: absolute; bottom: 120px; left: 50%; transform: translateX(-50%); pointer-events: none; z-index: 20; text-align: center; opacity: 0; transition: opacity 0.8s ease; width: 80%; max-width: 600px; }
+        #epilogue-container.show { opacity: 1; }
+        #epilogue-text { color: rgba(255,215,0,0.9); font-size: 1.2rem; font-weight: 300; letter-spacing: 2px; text-shadow: 0 0 40px rgba(255,215,0,0.2),0 0 80px rgba(255,215,0,0.1); background: rgba(0,0,0,0.5); padding: 12px 24px; border-radius: 40px; backdrop-filter: blur(4px); border: 1px solid rgba(255,215,0,0.1); display: inline-block; line-height: 1.6; font-family: 'Georgia', serif; }
+        @media (max-width:600px) {
+            #ui-overlay { font-size: 0.7rem; top: 10px; left: 10px; right: 10px; }
+            #ui-overlay span { padding: 2px 10px; }
+            .restart-hint { font-size: 0.5rem; bottom: 6px; }
+            #epilogue-container { bottom: 80px; width: 90%; }
+            #epilogue-text { font-size: 0.9rem; padding: 8px 16px; }
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <div id="ui-overlay">
+        <div><span id="livesDisplay">❤️ 3</span></div>
+        <div><span id="levelDisplay" class="level-badge">第 1 关</span></div>
+        <div><span id="statusDisplay">⚔️ 待命</span></div>
+    </div>
+    <div class="restart-hint">✦ 按 R 键 重铸星穹 ✦</div>
+    <div id="epilogue-container"><div id="epilogue-text"></div></div>
+
+    <script>
+        // ============================================================
+        //  星穹弈 · 修复版 (点击响应优化)
+        //  修复: 触屏坐标转换依赖布局计算、菜单点击半径扩大
+        // ============================================================
+
+        // ---------- 画布 ----------
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        let W, H;
+
+        function resize() {
+            W = canvas.width = window.innerWidth;
+            H = canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // ---------- UI ----------
+        const livesSpan = document.getElementById('livesDisplay');
+        const levelSpan = document.getElementById('levelDisplay');
+        const statusSpan = document.getElementById('statusDisplay');
+        const epilogueContainer = document.getElementById('epilogue-container');
+        const epilogueText = document.getElementById('epilogue-text');
+
+        function updateUI(lives, level, status) {
+            livesSpan.textContent = '❤️ ' + lives;
+            levelSpan.textContent = '第 ' + level + ' 关';
+            statusSpan.textContent = status || '⚔️ 待命';
+        }
+
+        // ---------- 音效 ----------
+        let audioCtx = null;
+        let bgOsc = null;
+        let bgGain = null;
+        let bgEnabled = false;
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new(window.AudioContext || window.webkitAudioContext)();
+                startBackgroundDrone();
+            }
+        }
+
+        function startBackgroundDrone() {
+            try {
+                if (bgOsc) return;
+                bgOsc = audioCtx.createOscillator();
+                bgGain = audioCtx.createGain();
+                bgOsc.type = 'sine';
+                bgOsc.frequency.value = 55;
+                bgGain.gain.setValueAtTime(0.03, audioCtx.currentTime);
+                bgGain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 2);
+                bgOsc.connect(bgGain);
+                bgGain.connect(audioCtx.destination);
+                bgOsc.start();
+                const bgOsc2 = audioCtx.createOscillator();
+                const bgGain2 = audioCtx.createGain();
+                bgOsc2.type = 'sine';
+                bgOsc2.frequency.value = 72;
+                bgGain2.gain.setValueAtTime(0.02, audioCtx.currentTime);
+                bgGain2.gain.exponentialRampToValueAtTime(0.008, audioCtx.currentTime + 2);
+                bgOsc2.connect(bgGain2);
+                bgGain2.connect(audioCtx.destination);
+                bgOsc2.start();
+                window._bgOsc2 = bgOsc2;
+                window._bgGain2 = bgGain2;
+                bgEnabled = true;
+            } catch (e) {}
+        }
+
+        function stopBackgroundDrone() {
+            try {
+                if (bgOsc) { bgOsc.stop();
+                    bgOsc = null; }
+                if (window._bgOsc2) { window._bgOsc2.stop();
+                    window._bgOsc2 = null; }
+                bgEnabled = false;
+            } catch (e) {}
+        }
+
+        function playTone(freq, duration, type = 'sine', vol = 0.12) {
+            try {
+                initAudio();
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = type;
+                osc.frequency.value = freq;
+                gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start();
+                osc.stop(audioCtx.currentTime + duration);
+            } catch (e) {}
+        }
+
+        function sfxPick() { playTone(880, 0.12);
+            setTimeout(() => playTone(1100, 0.08), 60); }
+
+        function sfxMove() { playTone(660, 0.08, 'sine', 0.06); }
+
+        function sfxBuild() { playTone(520, 0.15, 'sine', 0.1);
+            setTimeout(() => playTone(660, 0.12, 'sine', 0.08), 100); }
+
+        function sfxHit() { playTone(200, 0.3, 'sawtooth', 0.1);
+            setTimeout(() => playTone(150, 0.2, 'sawtooth', 0.08), 150); }
+
+        function sfxWin() {
+            playTone(523, 0.3);
+            setTimeout(() => playTone(659, 0.3), 150);
+            setTimeout(() => playTone(784, 0.5), 300);
+            setTimeout(() => playTone(1047, 0.6), 450);
+        }
+
+        function sfxLose() { playTone(300, 0.4, 'sawtooth', 0.1);
+            setTimeout(() => playTone(200, 0.5, 'sawtooth', 0.08), 200); }
+
+        function sfxMenuEnter() { playTone(440, 0.2);
+            setTimeout(() => playTone(554, 0.15), 100);
+            setTimeout(() => playTone(659, 0.2), 200); }
+
+        function sfxEpilogue() { playTone(660, 0.2);
+            setTimeout(() => playTone(880, 0.2), 150);
+            setTimeout(() => playTone(1100, 0.3), 300); }
+
+        function sfxChip() { playTone(1000, 0.06);
+            setTimeout(() => playTone(1200, 0.06), 80); }
+
+        // ---------- 彩蛋系统 ----------
+        let epilogueFlags = { firstHeight5: false, firstJumpEscape: false, firstStraight: false, firstBossHit: false };
+        let randomEpilogues = ["你刚刚路过了一颗垂死的星星。", "星穹在注视着你。", "风停的时候，你听见了宇宙的心跳。", "每一座塔都是一首未完成的诗。",
+            "你走得太远，已经回不去了——但你也不想回去。"
+        ];
+        let usedRandomEpilogues = [];
+
+        const LEVEL_EPILOGUES = {
+            'E': "烈焰之下，是漫长的沉默。",
+            'I': "冰层之上，是整片星空。",
+            'N': "你看见了别人看不见的路线。",
+            'S': "脚踏实地，星穹也在你脚下。",
+            'T': "逻辑无法解释一切，但你可以。",
+            'F': "心之所向，即星穹所往。",
+            'J': "秩序之中，藏着最后的自由。",
+            'P': "你走过的路，就是答案。"
+        };
+
+        let epilogueTimer = null;
+
+        function showEpilogue(text, duration = 3000) {
+            if (epilogueTimer) { clearTimeout(epilogueTimer);
+                epilogueContainer.classList.remove('show'); }
+            epilogueText.textContent = text;
+            epilogueContainer.classList.add('show');
+            sfxEpilogue();
+            epilogueTimer = setTimeout(() => {
+                epilogueContainer.classList.remove('show');
+                epilogueTimer = null;
+            }, duration);
+        }
+
+        function triggerFirstEvent(type) {
+            if (type === 'height5' && !epilogueFlags.firstHeight5) { epilogueFlags.firstHeight5 = true;
+                showEpilogue("你开始相信高处有答案了。", 3500); }
+            if (type === 'jumpEscape' && !epilogueFlags.firstJumpEscape) { epilogueFlags.firstJumpEscape = true;
+                showEpilogue("回头看来路，原来你一直知道怎么跳。", 3500); }
+            if (type === 'straight' && !epilogueFlags.firstStraight) { epilogueFlags.firstStraight = true;
+                showEpilogue("星轨连珠，你在编织命运。", 3500); }
+            if (type === 'bossHit' && !epilogueFlags.firstBossHit) { epilogueFlags.firstBossHit = true;
+                showEpilogue("推倒的不仅是塔，还有沉默。", 3500); }
+        }
+
+        function tryRandomEpilogue() {
+            if (randomEpilogues.length === 0) return;
+            if (Math.random() > 0.02) return;
+            const idx = Math.floor(Math.random() * randomEpilogues.length);
+            const text = randomEpilogues[idx];
+            randomEpilogues.splice(idx, 1);
+            usedRandomEpilogues.push(text);
+            showEpilogue(text, 3000);
+        }
+
+        // ---------- MBTI 数据 ----------
+        const MBTI_LETTERS = ['E', 'I', 'N', 'S', 'T', 'F', 'J', 'P'];
+        const LETTER_COLORS = {
+            'E': '#ff6b35',
+            'I': '#7c6df0',
+            'N': '#4ade80',
+            'S': '#facc15',
+            'T': '#38bdf8',
+            'F': '#f472b6',
+            'J': '#c084fc',
+            'P': '#fb923c'
+        };
+        const LETTER_NAMES = { 'E': '外向', 'I': '内向', 'N': '直觉', 'S': '实感', 'T': '理性', 'F': '感性', 'J': '判断', 'P': '感知' };
+
+        // ---------- 游戏状态 ----------
+        const STATE = { MENU: 'menu', BATTLE: 'battle', JUMP: 'jump', TRANSITION: 'transition', WIN: 'win', LOSE: 'lose' };
+        let gameState = STATE.MENU;
+        let currentLevel = 0;
+        let lives = 3;
+        let selectedLetter = null;
+        let screenFlash = 0;
+        let flashColor = '#ffffff';
+
+        // ---------- 粒子 ----------
+        let particles = [];
+        let starField = [];
+
+        function initStarField() {
+            starField = [];
+            for (let i = 0; i < 100; i++) {
+                starField.push({
+                    x: Math.random() * W,
+                    y: Math.random() * H,
+                    r: 0.5 + Math.random() * 1.5,
+                    a: 0.2 + Math.random() * 0.5,
+                    speed: 0.0002 + Math.random() * 0.0006,
+                    phase: Math.random() * Math.PI * 2
+                });
+            }
+        }
+        initStarField();
+
+        function emitParticles(x, y, color, count = 25, speed = 5, spread = 1, glow = false) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const spd = 0.5 + Math.random() * speed;
+                particles.push({
+                    x,
+                    y,
+                    vx: Math.cos(angle) * spd * spread,
+                    vy: Math.sin(angle) * spd * spread - 0.5,
+                    life: 1.0,
+                    decay: 0.005 + Math.random() * 0.025,
+                    size: 2 + Math.random() * 8,
+                    color: color || `hsl(${Math.random()*60+30},90%,65%)`,
+                    glow: glow || false
+                });
+            }
+            if (particles.length > 800) particles.splice(0, particles.length - 800);
+        }
+
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.04;
+                p.life -= p.decay;
+                p.size *= 0.995;
+                if (p.life <= 0 || p.size < 0.1) particles.splice(i, 1);
+            }
+        }
+
+        // ---------- 棋盘 ----------
+        const BOARD_SIZE = 8;
+        const MAX_HEIGHT = 5;
+        let board = [];
+        let playerPos = { row: 0, col: 0 };
+        let bossPos = { row: 7, col: 7 };
+        let playerHeight = 1;
+        let bossHeight = 1;
+        let turn = 'player';
+        let battleStatus = 'idle';
+        let playerHand = [];
+        let bossHand = [];
+        const MAX_HAND = 5;
+        let boardCards = [];
+        let bossAggressiveness = 1;
+        let time = 0;
+
+        // ---------- 跳跃场景 ----------
+        let jumpState = {
+            active: false,
+            player: { x: 0, y: 0, vx: 0, vy: 0, w: 24, h: 30 },
+            platforms: [],
+            obstacles: [],
+            bossBullets: [],
+            endFlag: { x: 0, y: 0, w: 30, h: 50 },
+            reachedEnd: false,
+            failed: false,
+            gravity: 0.5,
+            jumpPower: -10,
+            groundY: 0,
+            jumpCount: 0,
+            maxJumps: 2,
+            onGround: false,
+            obstacleTime: 0,
+            bossShootTimer: 0,
+            bossShootInterval: 60,
+            bossX: 0,
+            bossY: 0,
+            status: 'playing'
+        };
+
+        // ---------- 扑克牌 ----------
+        const SUITS = ['♠', '♥', '♦', '♣'];
+        const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+
+        function randomCard() {
+            return { suit: SUITS[Math.floor(Math.random() * 4)], rank: RANKS[Math.floor(Math.random() * 13)],
+            id: Math.random().toString(36).substr(2, 4) };
+        }
+
+        function cardDisplay(c) { return c.suit + c.rank; }
+
+        function spawnBoardCard() {
+            const empty = [];
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if (board[r][c].owner === null && board[r][c].card === null) empty.push({ row: r, col: c });
+                }
+            }
+            if (empty.length === 0) return;
+            const spot = empty[Math.floor(Math.random() * empty.length)];
+            boardCards.push({ row: spot.row, col: spot.col, card: randomCard() });
+        }
+
+        function pickCard(row, col) {
+            const idx = boardCards.findIndex(bc => bc.row === row && bc.col === col);
+            if (idx === -1) return null;
+            const card = boardCards[idx].card;
+            boardCards.splice(idx, 1);
+            return card;
+        }
+
+        function checkHandType(hand) {
+            if (hand.length < 2) return 'none';
+            const ranks = hand.map(c => c.rank);
+            const cnt = {};
+            ranks.forEach(r => cnt[r] = (cnt[r] || 0) + 1);
+            const vals = Object.values(cnt);
+            if (vals.includes(3)) return 'three';
+            if (vals.includes(2)) return 'pair';
+            const nums = ranks.map(r => { if (r === 'A') return 1; if (r === 'J') return 11; if (r === 'Q') return 12; if (r ===
+                    'K') return 13; return parseInt(r); }).sort((a, b) => a - b);
+            if (hand.length >= 3) {
+                const uniq = [...new Set(nums)];
+                if (uniq.length === hand.length && uniq[uniq.length - 1] - uniq[0] === hand.length - 1) return 'straight';
+            }
+            return 'none';
+        }
+
+        function getHandTypeDisplay(hand) {
+            const type = checkHandType(hand);
+            const map = { none: '普通', pair: '对子', three: '三条', straight: '顺子' };
+            return map[type] || '普通';
+        }
+
+        // ---------- 棋盘工具 ----------
+        function isValidPos(row, col) { return row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE; }
+
+        function getHeight(row, col) { if (!isValidPos(row, col)) return -1; return board[row][col].height; }
+
+        function getOwner(row, col) { if (!isValidPos(row, col)) return null; return board[row][col].owner; }
+
+        // ---------- 棋盘初始化 ----------
+        function initBoard() {
+            board = [];
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                board[r] = [];
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    board[r][c] = { height: 0, owner: null, card: null };
+                }
+            }
+            playerPos = { row: 0, col: 0 };
+            board[0][0].height = 1;
+            board[0][0].owner = 'player';
+            playerHeight = 1;
+
+            bossPos = { row: 7, col: 7 };
+            board[7][7].height = 1;
+            board[7][7].owner = 'boss';
+            bossHeight = 1;
+
+            boardCards = [];
+            playerHand = [];
+            bossHand = [];
+            for (let i = 0; i < 2; i++) {
+                playerHand.push(randomCard());
+                bossHand.push(randomCard());
+            }
+            for (let i = 0; i < 3; i++) spawnBoardCard();
+
+            turn = 'player';
+            battleStatus = 'idle';
+            screenFlash = 0;
+            epilogueFlags = {
+                firstHeight5: false,
+                firstJumpEscape: false,
+                firstStraight: false,
+                firstBossHit: false
+            };
+            randomEpilogues = [
+                "你刚刚路过了一颗垂死的星星。",
+                "星穹在注视着你。",
+                "风停的时候，你听见了宇宙的心跳。",
+                "每一座塔都是一首未完成的诗。",
+                "你走得太远，已经回不去了——但你也不想回去。"
+            ];
+            usedRandomEpilogues = [];
+            updateUI(lives, currentLevel + 1, '你的回合');
+        }
+
+        // ---------- 移动/叠块 ----------
+        function executeMove(row, col, isPlayer) {
+            const owner = isPlayer ? 'player' : 'boss';
+            const pos = isPlayer ? playerPos : bossPos;
+            const fromRow = pos.row,
+                fromCol = pos.col;
+
+            if (!isValidPos(row, col)) return { success: false, reason: '无效位置' };
+
+            const target = board[row][col];
+            const targetOwner = target.owner;
+            const targetHeight = target.height;
+
+            if (targetOwner === null) {
+                board[fromRow][fromCol].owner = null;
+                const newHeight = targetHeight > 0 ? targetHeight : 1;
+                board[row][col].height = newHeight;
+                board[row][col].owner = owner;
+                pos.row = row;
+                pos.col = col;
+                if (isPlayer) playerHeight = newHeight;
+                else bossHeight = newHeight;
+                sfxMove();
+
+                const picked = pickCard(row, col);
+                if (picked && isPlayer) {
+                    if (playerHand.length < MAX_HAND) {
+                        playerHand.push(picked);
+                        emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#facc15', 15);
+                        statusSpan.textContent = '拾取 ' + cardDisplay(picked);
+                        sfxPick();
+                    }
+                }
+                if (picked && !isPlayer) {
+                    if (bossHand.length < MAX_HAND) bossHand.push(picked);
+                }
+                tryRandomEpilogue();
+                return { success: true, type: 'move' };
+            }
+
+            if ((isPlayer && targetOwner === 'boss') || (!isPlayer && targetOwner === 'player')) {
+                const attackerHeight = isPlayer ? playerHeight : bossHeight;
+                const defenderHeight = targetHeight;
+                const attackerPos = isPlayer ? playerPos : bossPos;
+
+                if (attackerHeight > defenderHeight) {
+                    board[row][col].height = 0;
+                    board[row][col].owner = null;
+                    board[attackerPos.row][attackerPos.col].owner = null;
+                    board[row][col].height = attackerHeight;
+                    board[row][col].owner = owner;
+                    pos.row = row;
+                    pos.col = col;
+                    if (isPlayer) playerHeight = attackerHeight;
+                    else bossHeight = attackerHeight;
+                    sfxHit();
+                    emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#ef4444', 30, 6, true);
+                    statusSpan.textContent = isPlayer ? '💥 推倒Boss塔！' : '💥 Boss推倒了你！';
+                    if (isPlayer) triggerFirstEvent('bossHit');
+                    return { success: true, type: 'hit', defender: targetOwner };
+                } else if (attackerHeight === defenderHeight) {
+                    board[attackerPos.row][attackerPos.col].height = Math.max(0, attackerHeight - 1);
+                    board[row][col].height = Math.max(0, defenderHeight - 1);
+                    if (isPlayer) playerHeight = board[attackerPos.row][attackerPos.col].height;
+                    else bossHeight = board[attackerPos.row][attackerPos.col].height;
+                    if (isPlayer) bossHeight = board[row][col].height;
+                    else playerHeight = board[row][col].height;
+                    sfxHit();
+                    emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#facc15', 20);
+                    statusSpan.textContent = '⚖️ 平局冲击！各减1层';
+                    return { success: true, type: 'tie' };
+                } else {
+                    board[attackerPos.row][attackerPos.col].height = Math.max(0, attackerHeight - 1);
+                    if (isPlayer) playerHeight = board[attackerPos.row][attackerPos.col].height;
+                    else bossHeight = board[attackerPos.row][attackerPos.col].height;
+                    sfxHit();
+                    emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#ef4444', 15);
+                    statusSpan.textContent = isPlayer ? '💢 反弹！你掉了一层' : '💢 Boss被弹开';
+                    return { success: true, type: 'bounce' };
+                }
+            }
+            return { success: false, reason: '未知错误' };
+        }
+
+        function getBuildDirection(fromRow, fromCol, toRow, toCol) {
+            const dr = toRow - fromRow;
+            const dc = toCol - fromCol;
+            if (dr > 0 && dc === 0) return 'forward';
+            if (dr < 0 && dc === 0) return 'backward';
+            if (dr === 0 && dc < 0) return 'left';
+            if (dr === 0 && dc > 0) return 'right';
+            return null;
+        }
+
+        function applyBuild(fromRow, fromCol, toRow, toCol, isPlayer) {
+            const dir = getBuildDirection(fromRow, fromCol, toRow, toCol);
+            if (!dir || dir === 'forward') return null;
+
+            const currentHeight = board[toRow][toCol].height;
+            if (currentHeight >= MAX_HEIGHT) {
+                statusSpan.textContent = '⚠️ 已达最高层！';
+                return null;
+            }
+
+            board[toRow][toCol].height = currentHeight + 1;
+            if (isPlayer) playerHeight = board[toRow][toCol].height;
+            else bossHeight = board[toRow][toCol].height;
+
+            sfxBuild();
+            emitParticles(cellToX(toCol) + 20, cellToY(toRow) + 20, '#4ade80', 12);
+            statusSpan.textContent = isPlayer ? '🧱 叠了一块！' : 'Boss叠了一块！';
+            return { dir };
+        }
+
+        function checkCollapse(row, col) {
+            const h = board[row][col].height;
+            if (h <= MAX_HEIGHT) return false;
+            const extra = h - MAX_HEIGHT;
+            const collapseChance = extra * 0.2;
+            if (Math.random() < collapseChance) {
+                board[row][col].height = 0;
+                const owner = board[row][col].owner;
+                board[row][col].owner = null;
+                if (owner === 'player') { playerHeight = 0; return true; }
+                if (owner === 'boss') { bossHeight = 0; return true; }
+                emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#ef4444', 40, 8, true);
+                statusSpan.textContent = '💥 塔塌了！';
+                sfxLose();
+                return true;
+            }
+            return false;
+        }
+
+        // ---------- 坐标转换 ----------
+        let boardOffsetX = 0,
+            boardOffsetY = 0,
+            cellSize = 0;
+
+        function calcBoardLayout() {
+            const margin = 40;
+            let maxSize = Math.min(W, H) - margin * 2;
+            cellSize = maxSize / BOARD_SIZE;
+            // 移动端适配：确保格子最小尺寸
+            if (cellSize < 35) {
+                const newMargin = 20;
+                maxSize = Math.min(W, H) - newMargin * 2;
+                cellSize = maxSize / BOARD_SIZE;
+            }
+            const totalSize = cellSize * BOARD_SIZE;
+            boardOffsetX = (W - totalSize) / 2;
+            boardOffsetY = (H - totalSize) / 2;
+        }
+
+        function cellToX(col) { return boardOffsetX + col * cellSize; }
+
+        function cellToY(row) { return boardOffsetY + row * cellSize; }
+
+        function posToCell(x, y) {
+            // 确保布局已计算
+            if (cellSize === 0) calcBoardLayout();
+            const col = Math.floor((x - boardOffsetX) / cellSize);
+            const row = Math.floor((y - boardOffsetY) / cellSize);
+            if (isValidPos(row, col)) return { row, col };
+            return null;
+        }
+
+        // ---------- 绘制 ----------
+        function drawBackground() {
+            ctx.fillStyle = '#0b1120';
+            ctx.fillRect(0, 0, W, H);
+            const t = Date.now() / 10000;
+            const colors = ['rgba(124,109,240,0.04)', 'rgba(244,114,182,0.04)', 'rgba(56,189,248,0.03)'];
+            for (let i = 0; i < 3; i++) {
+                const cx = W / 2 + Math.sin(t + i * 2) * W * 0.3;
+                const cy = H / 2 + Math.cos(t * 0.7 + i * 1.5) * H * 0.25;
+                const r = Math.min(W, H) * (0.3 + Math.sin(t * 0.5 + i) * 0.1);
+                const g = ctx.createRadialGradient(cx, cy, 10, cx, cy, r);
+                g.addColorStop(0, colors[i]);
+                g.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = g;
+                ctx.fillRect(0, 0, W, H);
+            }
+            for (let s of starField) {
+                const brightness = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(Date.now() * s.speed + s.phase));
+                ctx.globalAlpha = s.a * brightness;
+                ctx.fillStyle = '#fff';
+                ctx.shadowColor = 'rgba(255,255,255,0.05)';
+                ctx.shadowBlur = 4;
+                ctx.beginPath();
+                ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = 'rgba(255,255,255,0.025)';
+            ctx.lineWidth = 1;
+            const step = 60;
+            for (let x = 0; x < W; x += step) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, H);
+                ctx.stroke();
+            }
+            for (let y = 0; y < H; y += step) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(W, y);
+                ctx.stroke();
+            }
+        }
+
+        function drawBoard() {
+            calcBoardLayout();
+            time += 0.02;
+
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    const x = cellToX(c);
+                    const y = cellToY(r);
+                    const isLight = (r + c) % 2 === 0;
+                    ctx.fillStyle = isLight ? 'rgba(30,41,59,0.6)' : 'rgba(15,23,42,0.8)';
+                    ctx.fillRect(x, y, cellSize, cellSize);
+                    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(x, y, cellSize, cellSize);
+
+                    const cardOnBoard = boardCards.find(bc => bc.row === r && bc.col === c);
+                    if (cardOnBoard) {
+                        ctx.shadowColor = '#facc15';
+                        ctx.shadowBlur = 25;
+                        ctx.fillStyle = 'rgba(255,215,0,0.15)';
+                        ctx.beginPath();
+                        ctx.arc(x + cellSize / 2, y + cellSize / 2, cellSize * 0.25, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.shadowBlur = 0;
+                        ctx.fillStyle = '#facc15';
+                        ctx.font = '14px sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText('🃏', x + cellSize / 2, y + cellSize / 2);
+                    }
+
+                    const h = board[r][c].height;
+                    if (h > 0) {
+                        const owner = board[r][c].owner;
+                        let color = owner === 'player' ? '#3b82f6' : (owner === 'boss' ? '#ef4444' : '#64748b');
+                        const blockSize = cellSize * 0.7;
+                        const baseX = x + (cellSize - blockSize) / 2;
+                        const baseY = y + (cellSize - blockSize) / 2;
+
+                        let offsetX = 0;
+                        let flashRed = false;
+                        if (h >= 4) {
+                            const wobble = Math.sin(time * 8 + r * 2 + c * 3) * 3;
+                            offsetX = wobble * (h - 3) * 0.5;
+                            if (h >= 5) {
+                                flashRed = Math.sin(time * 12) > 0.2;
+                            }
+                        }
+
+                        for (let i = 0; i < h; i++) {
+                            const offsetY = -i * (blockSize * 0.15);
+                            const size = blockSize - i * 2;
+                            const alpha = 1 - i * 0.08;
+                            ctx.globalAlpha = alpha;
+
+                            let drawColor = color;
+                            if (flashRed && i === h - 1) {
+                                drawColor = '#ff0000';
+                            }
+                            ctx.fillStyle = drawColor;
+                            ctx.shadowColor = drawColor;
+                            ctx.shadowBlur = 15;
+                            ctx.beginPath();
+                            const xPos = baseX + (blockSize - size) / 2 + offsetX;
+                            const yPos = baseY + offsetY - (blockSize - size) / 2;
+                            ctx.roundRect(xPos, yPos, size, size, 3);
+                            ctx.fill();
+                            ctx.shadowBlur = 0;
+                            ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+                            ctx.lineWidth = 1;
+                            ctx.beginPath();
+                            ctx.roundRect(xPos, yPos, size, size, 3);
+                            ctx.stroke();
+                        }
+                        ctx.globalAlpha = 1;
+
+                        if (h >= 3) {
+                            ctx.fillStyle = 'rgba(255,255,255,0.5)';
+                            ctx.font = '10px sans-serif';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'bottom';
+                            ctx.fillText(h + '层', x + cellSize / 2, y + cellSize - 4);
+                        }
+
+                        if (h >= 5 && owner === 'player') {
+                            triggerFirstEvent('height5');
+                        }
+                    }
+                }
+            }
+        }
+
+        function drawUIOverlay() {
+            const handY = H - 60;
+            const handX = 20;
+            ctx.fillStyle = 'rgba(0,0,0,0.5)';
+            ctx.shadowBlur = 0;
+            ctx.beginPath();
+            ctx.roundRect(handX - 6, handY - 8, Math.max(playerHand.length * 36 + 80, 160), 50, 12);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255,215,0,0.08)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(handX - 6, handY - 8, Math.max(playerHand.length * 36 + 80, 160), 50, 12);
+            ctx.stroke();
+
+            for (let i = 0; i < playerHand.length; i++) {
+                const c = playerHand[i];
+                const isRed = c.suit === '♥' || c.suit === '♦';
+                const x = handX + i * 34;
+                ctx.fillStyle = 'white';
+                ctx.shadowBlur = 6;
+                ctx.shadowColor = 'rgba(0,0,0,0.3)';
+                ctx.beginPath();
+                ctx.roundRect(x, handY, 30, 40, 4);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = isRed ? '#dc2626' : '#0f172a';
+                ctx.font = 'bold 12px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(c.suit + c.rank, x + 15, handY + 20);
+            }
+
+            const typeX = handX + Math.max(playerHand.length * 34 + 30, 140);
+            ctx.fillStyle = 'rgba(255,215,0,0.2)';
+            ctx.font = '10px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('牌型:', typeX, handY + 12);
+            const typeStr = getHandTypeDisplay(playerHand);
+            ctx.fillStyle = typeStr !== '普通' ? '#facc15' : 'rgba(255,255,255,0.3)';
+            ctx.font = 'bold 12px sans-serif';
+            ctx.fillText(typeStr, typeX + 32, handY + 13);
+
+            ctx.fillStyle = 'rgba(255,255,255,0.2)';
+            ctx.font = '10px sans-serif';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('你的塔: ' + playerHeight + '层  |  Boss塔: ' + bossHeight + '层', W - 20, H - 10);
+
+            if (turn === 'player') {
+                ctx.fillStyle = 'rgba(59,130,246,0.25)';
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 50, 10, 100, 24, 12);
+                ctx.fill();
+                ctx.fillStyle = '#60a5fa';
+                ctx.font = '12px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('你的回合', W / 2, 22);
+            } else {
+                ctx.fillStyle = 'rgba(239,68,68,0.25)';
+                ctx.beginPath();
+                ctx.roundRect(W / 2 - 50, 10, 100, 24, 12);
+                ctx.fill();
+                ctx.fillStyle = '#f87171';
+                ctx.font = '12px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('Boss回合', W / 2, 22);
+            }
+
+            ctx.fillStyle = 'rgba(255,255,255,0.08)';
+            ctx.font = '9px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('←↑↓→ 移动 · 空格/E 技能 · Q 抽块 · R 重置', W / 2, 30);
+        }
+
+        // ---------- 选关菜单 ----------
+        let menuLetters = [];
+        let menuParticles = [];
+        let menuTime = 0;
+        let selectedMenuIdx = -1;
+
+        function initMenu() {
+            menuLetters = MBTI_LETTERS.map((letter, i) => {
+                const angle = (i / MBTI_LETTERS.length) * Math.PI * 2;
+                const radius = Math.min(W, H) * 0.25;
+                return {
+                    letter,
+                    angle,
+                    radius,
+                    speed: 0.005 + Math.random() * 0.01,
+                    x: W / 2 + radius * Math.cos(angle),
+                    y: H / 2 + radius * Math.sin(angle),
+                    color: LETTER_COLORS[letter],
+                    name: LETTER_NAMES[letter],
+                    scale: 1,
+                    pulse: Math.random() * Math.PI * 2,
+                    glow: 0
+                };
+            });
+            menuParticles = [];
+            for (let i = 0; i < 60; i++) {
+                menuParticles.push({
+                    x: Math.random() * W,
+                    y: Math.random() * H,
+                    vx: (Math.random() - 0.5) * 0.2,
+                    vy: (Math.random() - 0.5) * 0.2,
+                    size: 1 + Math.random() * 2,
+                    life: 0.5 + Math.random() * 0.5,
+                    phase: Math.random() * Math.PI * 2
+                });
+            }
+            selectedMenuIdx = -1;
+            gameState = STATE.MENU;
+            updateUI(lives, '?', '选择字母');
+            sfxMenuEnter();
+        }
+
+        function updateMenu() {
+            menuTime += 0.01;
+            const cx = W / 2,
+                cy = H / 2;
+            for (let i = 0; i < menuLetters.length; i++) {
+                const ml = menuLetters[i];
+                ml.angle += ml.speed;
+                const radius = ml.radius + Math.sin(menuTime + i) * 15;
+                ml.x = cx + radius * Math.cos(ml.angle + menuTime * 0.2);
+                ml.y = cy + radius * Math.sin(ml.angle + menuTime * 0.2) * 0.6;
+                ml.pulse += 0.03;
+                ml.scale = 1 + 0.08 * Math.sin(ml.pulse);
+                ml.glow = 0.3 + 0.2 * Math.sin(ml.pulse * 1.5);
+            }
+            for (let p of menuParticles) {
+                p.x += p.vx;
+                p.y += p.vy;
+                if (p.x < 0 || p.x > W) p.vx *= -1;
+                if (p.y < 0 || p.y > H) p.vy *= -1;
+            }
+        }
+
+        function drawMenu() {
+            drawBackground();
+            for (let p of menuParticles) {
+                const brightness = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(Date.now() * 0.001 + p.phase));
+                ctx.globalAlpha = p.life * 0.3 * brightness;
+                ctx.fillStyle = '#fff';
+                ctx.shadowBlur = 6;
+                ctx.shadowColor = 'rgba(255,215,0,0.1)';
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            ctx.shadowBlur = 0;
+
+            ctx.shadowColor = 'rgba(255,215,0,0.15)';
+            ctx.shadowBlur = 40;
+            ctx.fillStyle = 'rgba(255,215,0,0.3)';
+            ctx.font = 'bold 24px "Segoe UI", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText('✦ 星穹弈 · 征途 ✦', W / 2, 30);
+            ctx.shadowBlur = 0;
+
+            ctx.fillStyle = 'rgba(255,255,255,0.1)';
+            ctx.font = '13px "Segoe UI", sans-serif';
+            ctx.fillText('八重人格 · 星轨之战', W / 2, 62);
+
+            ctx.fillStyle = 'rgba(255,215,0,0.12)';
+            ctx.font = '13px "Segoe UI", sans-serif';
+            ctx.fillText('✦ 触碰字母 开启征途 ✦', W / 2, 92);
+
+            for (let i = 0; i < menuLetters.length; i++) {
+                const ml = menuLetters[i];
+                const x = ml.x,
+                    y = ml.y;
+                const radius = 34 * ml.scale;
+                const isHover = selectedMenuIdx === i;
+
+                const glowSize = radius * (2.5 + ml.glow * 0.5);
+                const glow = ctx.createRadialGradient(x, y, 5, x, y, glowSize);
+                glow.addColorStop(0, ml.color + '50');
+                glow.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = glow;
+                ctx.shadowBlur = 0;
+                ctx.beginPath();
+                ctx.arc(x, y, glowSize, 0, Math.PI * 2);
+                ctx.fill();
+
+                const g = ctx.createRadialGradient(x - 8, y - 10, 4, x, y, radius);
+                g.addColorStop(0, '#ffffff');
+                g.addColorStop(0.15, ml.color);
+                g.addColorStop(0.8, ml.color);
+                g.addColorStop(1, '#1a1a2e');
+                ctx.fillStyle = g;
+                ctx.shadowColor = ml.color;
+                ctx.shadowBlur = isHover ? 60 : 30;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold ' + (isHover ? 28 : 22) + 'px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.shadowColor = 'rgba(0,0,0,0.8)';
+                ctx.shadowBlur = 12;
+                ctx.fillText(ml.letter, x, y + 1);
+                ctx.shadowBlur = 0;
+
+                ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                ctx.font = '10px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+                ctx.fillText(ml.name, x, y + radius + 8);
+            }
+        }
+
+        // 修复：扩大菜单点击检测半径
+        function handleMenuClick(x, y) {
+            for (let i = 0; i < menuLetters.length; i++) {
+                const ml = menuLetters[i];
+                const dx = x - ml.x,
+                    dy = y - ml.y;
+                // 原为 1000，改为 1600（约40px半径）
+                if (dx * dx + dy * dy < 1600) {
+                    selectedMenuIdx = i;
+                    const letter = ml.letter;
+                    selectedLetter = letter;
+                    currentLevel = MBTI_LETTERS.indexOf(letter);
+                    sfxPick();
+                    emitParticles(ml.x, ml.y, ml.color, 50, 8, 1.5, true);
+                    setTimeout(() => {
+                        gameState = STATE.BATTLE;
+                        initBoard();
+                        bossAggressiveness = 1 + currentLevel * 0.15;
+                        updateUI(lives, currentLevel + 1, '战斗开始');
+                        stopBackgroundDrone();
+                    }, 500);
+                    return;
+                }
+            }
+        }
+
+        // ---------- 跳跃场景 ----------
+        function initJumpScene() {
+            const groundY = H * 0.75;
+            jumpState = {
+                active: true,
+                player: { x: 60, y: groundY - 30, vx: 0, vy: 0, w: 24, h: 30 },
+                platforms: [],
+                obstacles: [],
+                bossBullets: [],
+                endFlag: { x: 0, y: 0, w: 30, h: 50 },
+                reachedEnd: false,
+                failed: false,
+                gravity: 0.5,
+                jumpPower: -10,
+                groundY: groundY,
+                jumpCount: 0,
+                maxJumps: 2,
+                onGround: false,
+                obstacleTime: 0,
+                bossShootTimer: 0,
+                bossShootInterval: 50 - currentLevel * 3,
+                bossX: W * 0.85,
+                bossY: groundY - 80,
+                status: 'playing'
+            };
+
+            const platformCount = 5 + currentLevel;
+            const startX = 80;
+            const endX = W - 100;
+            const stepX = (endX - startX) / (platformCount + 1);
+            for (let i = 0; i < platformCount; i++) {
+                const x = startX + (i + 1) * stepX;
+                const y = groundY - 60 - Math.sin(i * 0.7) * 40 - Math.random() * 20;
+                const w = 60 + Math.random() * 40;
+                jumpState.platforms.push({ x: x - w / 2, y: y, w: w, h: 12, type: 'static' });
+            }
+            jumpState.endFlag.x = W - 80;
+            jumpState.endFlag.y = groundY - 80 - 20;
+
+            const obstacleCount = 2 + Math.floor(currentLevel / 2);
+            for (let i = 0; i < obstacleCount; i++) {
+                const x = 150 + Math.random() * (W - 300);
+                const y = groundY - 50 - Math.random() * 100;
+                jumpState.obstacles.push({
+                    x, y,
+                    w: 30 + Math.random() * 20,
+                    h: 30 + Math.random() * 20,
+                    vx: (Math.random() - 0.5) * 3,
+                    vy: (Math.random() - 0.5) * 2,
+                    minX: x - 80 - Math.random() * 60,
+                    maxX: x + 80 + Math.random() * 60,
+                    minY: y - 60,
+                    maxY: y + 60,
+                    dirX: Math.random() > 0.5 ? 1 : -1,
+                    dirY: Math.random() > 0.5 ? 1 : -1,
+                    color: `hsl(${Math.random()*60+340},80%,50%)`,
+                    rotation: 0
+                });
+            }
+
+            statusSpan.textContent = '⚠️ 无路可走！跳跃逃脱！';
+            updateUI(lives, currentLevel + 1, '跳跃逃脱');
+            battleStatus = 'jumping';
+            gameState = STATE.JUMP;
+        }
+
+        function updateJumpScene() {
+            if (!jumpState.active || jumpState.status !== 'playing') return;
+
+            const p = jumpState.player;
+            const groundY = jumpState.groundY;
+
+            p.vy += jumpState.gravity;
+            if (p.vy > 12) p.vy = 12;
+
+            let moveX = 0;
+            if (keys.left) moveX = -3;
+            if (keys.right) moveX = 3;
+            if (moveX === 0) moveX = 1.5;
+
+            p.vx = moveX * 1.5;
+            p.x += p.vx;
+            p.y += p.vy;
+
+            if (p.x < 0) p.x = 0;
+            if (p.x + p.w > W) p.x = W - p.w;
+
+            p.onGround = false;
+            for (let pl of jumpState.platforms) {
+                if (p.x + p.w > pl.x + 6 && p.x < pl.x + pl.w - 6) {
+                    if (p.vy >= 0 && p.y + p.h > pl.y && p.y + p.h < pl.y + pl.h + 12) {
+                        p.y = pl.y - p.h;
+                        p.vy = 0;
+                        p.onGround = true;
+                        jumpState.jumpCount = 0;
+                    }
+                }
+            }
+
+            if (p.y + p.h > groundY) {
+                p.y = groundY - p.h;
+                p.vy = 0;
+                p.onGround = true;
+                jumpState.jumpCount = 0;
+            }
+
+            if ((keys.jump || touchJump) && p.onGround) {
+                p.vy = jumpState.jumpPower;
+                p.onGround = false;
+                p.jumpCount = 1;
+                emitParticles(p.x + p.w / 2, p.y + p.h, '#a5f3fc', 8);
+            }
+
+            for (let ob of jumpState.obstacles) {
+                if (p.x < ob.x + ob.w && p.x + p.w > ob.x &&
+                    p.y < ob.y + ob.h && p.y + p.h > ob.y) {
+                    jumpState.status = 'fail';
+                    jumpState.failed = true;
+                    statusSpan.textContent = '💥 被障碍物击中！';
+                    sfxHit();
+                    if (playerHeight > 0) {
+                        board[playerPos.row][playerPos.col].height = Math.max(0, playerHeight - 1);
+                        playerHeight = board[playerPos.row][playerPos.col].height;
+                    }
+                    setTimeout(() => { exitJumpScene(false); }, 800);
+                    return;
+                }
+            }
+
+            for (let i = jumpState.bossBullets.length - 1; i >= 0; i--) {
+                const b = jumpState.bossBullets[i];
+                if (p.x < b.x + b.w && p.x + p.w > b.x &&
+                    p.y < b.y + b.h && p.y + p.h > b.y) {
+                    jumpState.bossBullets.splice(i, 1);
+                    jumpState.status = 'fail';
+                    jumpState.failed = true;
+                    statusSpan.textContent = '💥 被Boss火球击中！';
+                    sfxHit();
+                    if (playerHeight > 0) {
+                        board[playerPos.row][playerPos.col].height = Math.max(0, playerHeight - 1);
+                        playerHeight = board[playerPos.row][playerPos.col].height;
+                    }
+                    setTimeout(() => { exitJumpScene(false); }, 800);
+                    return;
+                }
+            }
+
+            if (p.x + p.w > jumpState.endFlag.x && p.x < jumpState.endFlag.x + jumpState.endFlag.w &&
+                p.y + p.h > jumpState.endFlag.y && p.y < jumpState.endFlag.y + jumpState.endFlag.h) {
+                jumpState.status = 'success';
+                jumpState.reachedEnd = true;
+                statusSpan.textContent = '🏁 逃脱成功！';
+                sfxWin();
+                if (playerHand.length < MAX_HAND) playerHand.push(randomCard());
+                triggerFirstEvent('jumpEscape');
+                setTimeout(() => { exitJumpScene(true); }, 800);
+                return;
+            }
+
+            if (p.y > H + 30) {
+                jumpState.status = 'fail';
+                jumpState.failed = true;
+                statusSpan.textContent = '💀 掉入深渊！';
+                sfxLose();
+                if (playerHeight > 0) {
+                    board[playerPos.row][playerPos.col].height = Math.max(0, playerHeight - 1);
+                    playerHeight = board[playerPos.row][playerPos.col].height;
+                }
+                setTimeout(() => { exitJumpScene(false); }, 800);
+                return;
+            }
+
+            jumpState.obstacleTime += 0.02;
+            for (let ob of jumpState.obstacles) {
+                ob.x += ob.vx * ob.dirX * 0.5;
+                ob.y += ob.vy * ob.dirY * 0.5;
+                if (ob.x < ob.minX || ob.x > ob.maxX) ob.dirX *= -1;
+                if (ob.y < ob.minY || ob.y > ob.maxY) ob.dirY *= -1;
+                ob.rotation = (ob.rotation || 0) + 0.02;
+            }
+
+            jumpState.bossShootTimer--;
+            if (jumpState.bossShootTimer <= 0) {
+                jumpState.bossShootTimer = jumpState.bossShootInterval;
+                const angle = Math.atan2(
+                    jumpState.player.y + 15 - jumpState.bossY,
+                    jumpState.player.x + 12 - jumpState.bossX
+                );
+                const speed = 3 + currentLevel * 0.2;
+                jumpState.bossBullets.push({
+                    x: jumpState.bossX - 10,
+                    y: jumpState.bossY + 10,
+                    w: 16,
+                    h: 16,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    life: 1
+                });
+            }
+
+            for (let i = jumpState.bossBullets.length - 1; i >= 0; i--) {
+                const b = jumpState.bossBullets[i];
+                b.x += b.vx;
+                b.y += b.vy;
+                if (b.x < -50 || b.x > W + 50 || b.y < -50 || b.y > H + 50) {
+                    jumpState.bossBullets.splice(i, 1);
+                }
+            }
+
+            jumpState.bossX += (jumpState.player.x - jumpState.bossX) * 0.005;
+        }
+
+        function drawJumpScene() {
+            const p = jumpState.player;
+            const groundY = jumpState.groundY;
+
+            drawBackground();
+
+            ctx.fillStyle = 'rgba(30,41,59,0.5)';
+            ctx.fillRect(0, groundY, W, H - groundY);
+            ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, groundY);
+            ctx.lineTo(W, groundY);
+            ctx.stroke();
+
+            for (let pl of jumpState.platforms) {
+                const grad = ctx.createLinearGradient(pl.x, pl.y, pl.x, pl.y + pl.h);
+                grad.addColorStop(0, '#4ade80');
+                grad.addColorStop(1, '#166534');
+                ctx.fillStyle = grad;
+                ctx.shadowColor = '#4ade80';
+                ctx.shadowBlur = 20;
+                ctx.beginPath();
+                ctx.roundRect(pl.x, pl.y, pl.w, pl.h, 4);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+
+            for (let ob of jumpState.obstacles) {
+                ctx.save();
+                ctx.translate(ob.x + ob.w / 2, ob.y + ob.h / 2);
+                ctx.rotate(ob.rotation || 0);
+                ctx.fillStyle = ob.color || '#ef4444';
+                ctx.shadowColor = ob.color || '#ef4444';
+                ctx.shadowBlur = 25;
+                ctx.beginPath();
+                ctx.roundRect(-ob.w / 2, -ob.h / 2, ob.w, ob.h, 4);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                ctx.restore();
+            }
+
+            for (let b of jumpState.bossBullets) {
+                ctx.shadowColor = '#f97316';
+                ctx.shadowBlur = 35;
+                ctx.fillStyle = '#ea580c';
+                ctx.beginPath();
+                ctx.arc(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#fde047';
+                ctx.beginPath();
+                ctx.arc(b.x + b.w * 0.4, b.y + b.h * 0.4, b.w * 0.3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+
+            ctx.shadowColor = '#f87171';
+            ctx.shadowBlur = 35;
+            ctx.fillStyle = '#dc2626';
+            ctx.beginPath();
+            ctx.roundRect(jumpState.bossX - 22, jumpState.bossY - 22, 44, 44, 10);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#facc15';
+            ctx.font = '16px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('👹', jumpState.bossX, jumpState.bossY);
+
+            const flag = jumpState.endFlag;
+            ctx.fillStyle = '#facc15';
+            ctx.shadowColor = '#facc15';
+            ctx.shadowBlur = 25;
+            ctx.fillRect(flag.x + 14, flag.y, 3, flag.h);
+            ctx.beginPath();
+            ctx.moveTo(flag.x + 17, flag.y);
+            ctx.lineTo(flag.x + 47, flag.y + 12);
+            ctx.lineTo(flag.x + 17, flag.y + 24);
+            ctx.closePath();
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = 'rgba(255,255,255,0.3)';
+            ctx.font = '12px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('🏁', flag.x + 17, flag.y - 8);
+
+            ctx.shadowColor = '#60a5fa80';
+            ctx.shadowBlur = 28;
+            const grad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+            grad.addColorStop(0, '#3b82f6');
+            grad.addColorStop(1, '#1d4ed8');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.roundRect(p.x, p.y, p.w, p.h, 4);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = 'white';
+            ctx.beginPath();
+            ctx.arc(p.x + p.w * 0.3, p.y + p.h * 0.3, 4, 0, Math.PI * 2);
+            ctx.arc(p.x + p.w * 0.7, p.y + p.h * 0.3, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.arc(p.x + p.w * 0.35, p.y + p.h * 0.35, 2, 0, Math.PI * 2);
+            ctx.arc(p.x + p.w * 0.75, p.y + p.h * 0.35, 2, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = 'rgba(255,255,255,0.15)';
+            ctx.font = '12px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText('← → 移动 · 空格跳跃 · 到达 🏁 逃脱', W / 2, 16);
+
+            if (jumpState.status === 'playing') {
+                ctx.fillStyle = 'rgba(255,255,255,0.08)';
+                ctx.font = '10px sans-serif';
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'top';
+                ctx.fillText('失败将扣1层塔', W - 16, 16);
+            }
+
+            if (jumpState.status === 'success') {
+                ctx.fillStyle = 'rgba(0,0,0,0.5)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#4ade80';
+                ctx.font = 'bold 40px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.shadowColor = '#4ade80';
+                ctx.shadowBlur = 60;
+                ctx.fillText('🏁 逃脱成功！', W / 2, H / 2 - 20);
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.font = '18px sans-serif';
+                ctx.fillText('获得一张手牌', W / 2, H / 2 + 50);
+            } else if (jumpState.status === 'fail') {
+                ctx.fillStyle = 'rgba(0,0,0,0.5)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#ef4444';
+                ctx.font = 'bold 40px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.shadowColor = '#ef4444';
+                ctx.shadowBlur = 60;
+                ctx.fillText('💥 失败！扣1层塔', W / 2, H / 2 - 20);
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.font = '18px sans-serif';
+                ctx.fillText('即将返回棋盘...', W / 2, H / 2 + 50);
+            }
+
+            for (let p of particles) {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.shadowBlur = p.glow ? 15 : 6;
+                ctx.shadowColor = p.color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size * p.life * 0.6 + 0.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            ctx.shadowBlur = 0;
+        }
+
+        function exitJumpScene(success) {
+            jumpState.active = false;
+            battleStatus = 'idle';
+            gameState = STATE.BATTLE;
+
+            if (success) {
+                const empty = [];
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    for (let c = 0; c < BOARD_SIZE; c++) {
+                        if (board[r][c].owner === null) empty.push({ row: r, col: c });
+                    }
+                }
+                if (empty.length > 0) {
+                    const target = empty[Math.floor(Math.random() * empty.length)];
+                    board[playerPos.row][playerPos.col].owner = null;
+                    board[playerPos.row][playerPos.col].height = 0;
+                    playerPos.row = target.row;
+                    playerPos.col = target.col;
+                    board[target.row][target.col].owner = 'player';
+                    board[target.row][target.col].height = playerHeight;
+                    emitParticles(cellToX(target.col) + 20, cellToY(target.row) + 20, '#4ade80', 30);
+                }
+                statusSpan.textContent = '逃脱成功！继续战斗';
+            } else {
+                if (playerHeight <= 0) { battleLose(); return; }
+                statusSpan.textContent = '逃脱失败，继续战斗';
+            }
+
+            turn = 'boss';
+            updateUI(lives, currentLevel + 1, statusSpan.textContent);
+            setTimeout(() => { bossTurn(); }, 400);
+        }
+
+        // ---------- 检查是否无路可走 ----------
+        function isPlayerTrapped() {
+            const r = playerPos.row,
+                c = playerPos.col;
+            const dirs = [
+                { dr: -1, dc: 0 },
+                { dr: 1, dc: 0 },
+                { dr: 0, dc: -1 },
+                { dr: 0, dc: 1 }
+            ];
+            for (let d of dirs) {
+                const nr = r + d.dr,
+                    nc = c + d.dc;
+                if (isValidPos(nr, nc)) {
+                    const owner = getOwner(nr, nc);
+                    if (owner === null) return false;
+                    if (owner === 'boss') return false;
+                }
+            }
+            return true;
+        }
+
+        // ---------- Boss AI ----------
+        function bossTurn() {
+            if (gameState !== STATE.BATTLE || battleStatus === 'ended') return;
+            if (turn !== 'boss') return;
+            if (bossHeight <= 0) { battleWin(); return; }
+            if (playerHeight <= 0) { battleLose(); return; }
+
+            battleStatus = 'moving';
+            statusSpan.textContent = 'Boss思考中...';
+
+            const pos = bossPos;
+            const moves = [
+                { dr: -1, dc: 0 },
+                { dr: 1, dc: 0 },
+                { dr: 0, dc: -1 },
+                { dr: 0, dc: 1 }
+            ];
+
+            const validMoves = moves.map(m => ({
+                row: pos.row + m.dr,
+                col: pos.col + m.dc,
+                dr: m.dr,
+                dc: m.dc
+            })).filter(m => isValidPos(m.row, m.col));
+
+            let scored = validMoves.map(m => {
+                let score = 0;
+                const target = board[m.row][m.col];
+                const owner = target.owner;
+                const height = target.height;
+
+                if (owner === 'player') {
+                    if (bossHeight > height) score += 50;
+                    else if (bossHeight === height) score += 20;
+                    else score -= 30;
+                }
+
+                const dir = getBuildDirection(pos.row, pos.col, m.row, m.col);
+                if (dir && dir !== 'forward') {
+                    if (bossHeight < MAX_HEIGHT) score += 15;
+                }
+
+                const hasCard = boardCards.some(bc => bc.row === m.row && bc.col === m.col);
+                if (hasCard && bossHand.length < MAX_HAND) score += 10;
+
+                score += (Math.random() - 0.5) * 10 * (1 + bossAggressiveness * 0.1);
+                return { ...m, score };
+            });
+
+            scored.sort((a, b) => b.score - a.score);
+            const best = scored[0];
+
+            if (!best) {
+                battleStatus = 'idle';
+                turn = 'player';
+                statusSpan.textContent = '你的回合';
+                updateUI(lives, currentLevel + 1, '你的回合');
+                return;
+            }
+
+            setTimeout(() => {
+                const result = executeMove(best.row, best.col, false);
+                if (result.success) {
+                    sfxMove();
+                    const collapsed = checkCollapse(best.row, best.col);
+                    if (collapsed) {
+                        if (board[best.row][best.col].owner === 'boss') { battleWin(); return; }
+                    }
+                    if (bossHeight <= 0) { battleWin(); return; }
+                    if (playerHeight <= 0) { battleLose(); return; }
+                }
+
+                turn = 'player';
+                battleStatus = 'idle';
+                statusSpan.textContent = '你的回合';
+                updateUI(lives, currentLevel + 1, '你的回合');
+
+                if (Math.random() < 0.2) spawnBoardCard();
+
+                if (isPlayerTrapped() && playerHeight > 0 && bossHeight > 0) {
+                    statusSpan.textContent = '⚠️ 无路可走！启动跳跃逃脱...';
+                    setTimeout(() => { initJumpScene(); }, 500);
+                }
+            }, 200);
+        }
+
+        // ---------- 战斗结果 ----------
+        function battleWin() {
+            battleStatus = 'ended';
+            sfxWin();
+            emitParticles(W / 2, H / 2, '#facc15', 60, 8, 1.5, true);
+
+            const letter = MBTI_LETTERS[currentLevel];
+            const epi = LEVEL_EPILOGUES[letter];
+            if (epi) {
+                showEpilogue(epi, 3500);
+            }
+
+            if (currentLevel >= 7) {
+                gameState = STATE.WIN;
+                statusSpan.textContent = '🏆 全部通关！';
+                updateUI(lives, currentLevel + 1, '🏆 全部通关！');
+                startBackgroundDrone();
+                return;
+            }
+            currentLevel++;
+            lives = Math.min(lives + 1, 5);
+            setTimeout(() => {
+                gameState = STATE.TRANSITION;
+                statusSpan.textContent = '进入第 ' + (currentLevel + 1) + ' 关...';
+                setTimeout(() => {
+                    gameState = STATE.BATTLE;
+                    initBoard();
+                    bossAggressiveness = 1 + currentLevel * 0.15;
+                    updateUI(lives, currentLevel + 1, '战斗开始');
+                    statusSpan.textContent = '你的回合';
+                }, 800);
+            }, 1200);
+        }
+
+        function battleLose() {
+            battleStatus = 'ended';
+            sfxLose();
+            emitParticles(W / 2, H / 2, '#ef4444', 50, 6, 1.5, true);
+            lives--;
+            if (lives <= 0) {
+                gameState = STATE.LOSE;
+                statusSpan.textContent = '💀 失败...';
+                updateUI(lives, currentLevel + 1, '💀 失败...');
+                startBackgroundDrone();
+                return;
+            }
+            setTimeout(() => {
+                gameState = STATE.TRANSITION;
+                statusSpan.textContent = '重试第 ' + (currentLevel + 1) + ' 关...';
+                setTimeout(() => {
+                    gameState = STATE.BATTLE;
+                    initBoard();
+                    bossAggressiveness = 1 + currentLevel * 0.15;
+                    updateUI(lives, currentLevel + 1, '战斗开始');
+                    statusSpan.textContent = '你的回合';
+                }, 800);
+            }, 1200);
+        }
+
+        // ---------- 玩家操作 ----------
+        function handlePlayerMove(row, col) {
+            if (gameState !== STATE.BATTLE) return;
+            if (turn !== 'player') return;
+            if (battleStatus === 'ended') return;
+            if (playerHeight <= 0) { battleLose(); return; }
+
+            const fromRow = playerPos.row,
+                fromCol = playerPos.col;
+            const dr = row - fromRow,
+                dc = col - fromCol;
+            if (Math.abs(dr) + Math.abs(dc) !== 1) return;
+            if (!isValidPos(row, col)) return;
+            if (board[row][col].owner === 'player') return;
+
+            battleStatus = 'moving';
+
+            const result = executeMove(row, col, true);
+            if (!result.success) {
+                battleStatus = 'idle';
+                statusSpan.textContent = '无效移动';
+                return;
+            }
+
+            const collapsed = checkCollapse(row, col);
+            if (collapsed) {
+                if (playerHeight <= 0) { battleLose(); return; }
+            }
+
+            const dir = getBuildDirection(fromRow, fromCol, row, col);
+            if (dir && dir !== 'forward') {
+                const buildResult = applyBuild(fromRow, fromCol, row, col, true);
+                if (buildResult) {
+                    const collapse2 = checkCollapse(row, col);
+                    if (collapse2) {
+                        if (playerHeight <= 0) { battleLose(); return; }
+                    }
+                }
+            }
+
+            if (bossHeight <= 0) { battleWin(); return; }
+            if (playerHeight <= 0) { battleLose(); return; }
+
+            turn = 'boss';
+            battleStatus = 'idle';
+            statusSpan.textContent = 'Boss回合';
+            updateUI(lives, currentLevel + 1, 'Boss回合');
+
+            if (Math.random() < 0.15) spawnBoardCard();
+
+            setTimeout(() => { bossTurn(); }, 300);
+        }
+
+        // ---------- 技能 ----------
+        function useCardSkill() {
+            if (gameState !== STATE.BATTLE) return;
+            if (turn !== 'player') return;
+            if (battleStatus === 'ended') return;
+            if (playerHand.length === 0) {
+                statusSpan.textContent = '没有手牌';
+                return;
+            }
+
+            const type = checkHandType(playerHand);
+            if (type === 'none') {
+                statusSpan.textContent = '普通牌无技能';
+                return;
+            }
+
+            playerHand.pop();
+            let skillMsg = '';
+
+            if (type === 'pair') {
+                if (playerHeight < MAX_HEIGHT) {
+                    board[playerPos.row][playerPos.col].height = Math.min(MAX_HEIGHT, playerHeight + 1);
+                    playerHeight = board[playerPos.row][playerPos.col].height;
+                    sfxBuild();
+                    for (let i = 0; i < 30; i++) {
+                        const angle = Math.random() * Math.PI * 2;
+                        const r = 20 + Math.random() * 40;
+                        emitParticles(
+                            cellToX(playerPos.col) + cellSize / 2 + Math.cos(angle) * r,
+                            cellToY(playerPos.row) + cellSize / 2 + Math.sin(angle) * r,
+                            '#facc15', 3, 2, false, true
+                        );
+                    }
+                    skillMsg = '🛡️ 加固！塔+1层';
+                } else {
+                    skillMsg = '⚠️ 已达最高层';
+                }
+            } else if (type === 'three') {
+                if (bossHeight > 0) {
+                    board[bossPos.row][bossPos.col].height = Math.max(0, bossHeight - 1);
+                    bossHeight = board[bossPos.row][bossPos.col].height;
+                    sfxHit();
+                    screenFlash = 0.6;
+                    flashColor = '#ffffff';
+                    emitParticles(cellToX(bossPos.col) + cellSize / 2, cellToY(bossPos.row) + cellSize / 2, '#ef4444', 40, 8,
+                        1.5, true);
+                    skillMsg = '⚡ 冲击波！Boss塔-1层';
+                    if (bossHeight <= 0) { battleWin(); return; }
+                } else {
+                    skillMsg = '⚠️ Boss塔已空';
+                }
+            } else if (type === 'straight') {
+                skillMsg = '🌀 突袭！额外移动一次';
+                triggerFirstEvent('straight');
+                for (let i = 0; i < 40; i++) {
+                    const angle = Math.random() * Math.PI * 2;
+                    const r = 10 + Math.random() * 30;
+                    emitParticles(
+                        cellToX(playerPos.col) + cellSize / 2 + Math.cos(angle) * r,
+                        cellToY(playerPos.row) + cellSize / 2 + Math.sin(angle) * r,
+                        '#38bdf8', 2, 3, false, true
+                    );
+                }
+                statusSpan.textContent = skillMsg;
+                window.extraMove = true;
+                return;
+            }
+
+            statusSpan.textContent = skillMsg;
+            updateUI(lives, currentLevel + 1, skillMsg);
+
+            if (bossHeight <= 0) { battleWin(); return; }
+            if (playerHeight <= 0) { battleLose(); return; }
+
+            if (playerHand.length === 0) {
+                playerHand.push(randomCard());
+            }
+        }
+
+        // ---------- 抽块 ----------
+        function drawBlock() {
+            if (gameState !== STATE.BATTLE) return;
+            if (turn !== 'player') return;
+            if (battleStatus === 'ended') return;
+            if (playerHeight <= 1) {
+                statusSpan.textContent = '⚠️ 不能再抽了';
+                return;
+            }
+            if (playerHand.length >= MAX_HAND) {
+                statusSpan.textContent = '⚠️ 手牌已满';
+                return;
+            }
+
+            const newHeight = playerHeight - 1;
+            board[playerPos.row][playerPos.col].height = newHeight;
+            playerHeight = newHeight;
+            const card = randomCard();
+            playerHand.push(card);
+            sfxPick();
+            sfxChip();
+            emitParticles(cellToX(playerPos.col) + 20, cellToY(playerPos.row) + 20, '#facc15', 15);
+            statusSpan.textContent = '📤 抽出一块，获得 ' + cardDisplay(card);
+            updateUI(lives, currentLevel + 1, statusSpan.textContent);
+
+            const collapsed = checkCollapse(playerPos.row, playerPos.col);
+            if (collapsed) {
+                if (playerHeight <= 0) { battleLose(); return; }
+            }
+        }
+
+        // ---------- 键盘 ----------
+        let keys = { left: false, right: false, jump: false };
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'r' || e.key === 'R') {
+                e.preventDefault();
+                resetGame();
+                return;
+            }
+
+            if (gameState === STATE.JUMP) {
+                if (e.key === 'ArrowLeft') keys.left = true;
+                if (e.key === 'ArrowRight') keys.right = true;
+                if (e.key === ' ' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    keys.jump = true;
+                }
+                return;
+            }
+
+            if (gameState === STATE.MENU) return;
+
+            if (gameState === STATE.BATTLE) {
+                const key = e.key;
+                const row = playerPos.row,
+                    col = playerPos.col;
+                let targetRow = row,
+                    targetCol = col;
+
+                if (key === 'ArrowUp') targetRow = row - 1;
+                else if (key === 'ArrowDown') targetRow = row + 1;
+                else if (key === 'ArrowLeft') targetCol = col - 1;
+                else if (key === 'ArrowRight') targetCol = col + 1;
+                else if (key === ' ' || key === 'Space' || key === 'e' || key === 'E') {
+                    e.preventDefault();
+                    useCardSkill();
+                    return;
+                } else if (key === 'q' || key === 'Q') {
+                    drawBlock();
+                    return;
+                } else {
+                    return;
+                }
+
+                if (targetRow !== row || targetCol !== col) {
+                    e.preventDefault();
+                    handlePlayerMove(targetRow, targetCol);
+                }
+            }
+
+            if (gameState === STATE.WIN || gameState === STATE.LOSE) {
+                if (e.key === ' ' || e.key === 'Enter') {
+                    resetGame();
+                }
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            if (gameState === STATE.JUMP) {
+                if (e.key === 'ArrowLeft') keys.left = false;
+                if (e.key === 'ArrowRight') keys.right = false;
+                if (e.key === ' ' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    keys.jump = false;
+                }
+                return;
+            }
+        });
+
+        // ---------- 触屏 (修复点击响应) ----------
+        let touchJump = false;
+        let touchStartX = 0,
+            touchStartY = 0;
+        let isSwiping = false;
+
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            const touch = e.changedTouches[0];
+            touchStartX = touch.clientX;
+            touchStartY = touch.clientY;
+            isSwiping = false;
+
+            // 如果战斗状态，先计算布局确保坐标转换正确
+            if (gameState === STATE.BATTLE) {
+                calcBoardLayout();
+            }
+
+            if (gameState === STATE.MENU) {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                const mx = (touch.clientX - rect.left) * scaleX;
+                const my = (touch.clientY - rect.top) * scaleY;
+                handleMenuClick(mx, my);
+                return;
+            }
+
+            if (gameState === STATE.JUMP) {
+                touchJump = true;
+                setTimeout(() => { touchJump = false; }, 300);
+                return;
+            }
+
+            if (gameState === STATE.BATTLE) {
+                if (turn !== 'player') return;
+                if (battleStatus === 'ended') return;
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                const mx = (touch.clientX - rect.left) * scaleX;
+                const my = (touch.clientY - rect.top) * scaleY;
+                const cell = posToCell(mx, my);
+                if (cell) {
+                    handlePlayerMove(cell.row, cell.col);
+                }
+                return;
+            }
+
+            if (gameState === STATE.WIN || gameState === STATE.LOSE) {
+                resetGame();
+                return;
+            }
+        }, { passive: false });
+
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            if (gameState !== STATE.JUMP) return;
+            const touch = e.changedTouches[0];
+            const dx = touch.clientX - touchStartX;
+            const dy = touch.clientY - touchStartY;
+            if (Math.abs(dx) > 20 || Math.abs(dy) > 20) {
+                isSwiping = true;
+                if (dx > 15) { keys.right = true;
+                    keys.left = false; } else if (dx < -15) { keys.left = true;
+                    keys.right = false; } else { keys.left = false;
+                    keys.right = false; }
+                if (dy < -30) {
+                    keys.jump = true;
+                    setTimeout(() => { keys.jump = false; }, 200);
+                }
+            }
+        }, { passive: false });
+
+        canvas.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            if (gameState === STATE.JUMP) {
+                keys.left = false;
+                keys.right = false;
+                keys.jump = false;
+                touchJump = false;
+            }
+        }, { passive: false });
+
+        // ---------- 重置 ----------
+        function resetGame() {
+            lives = 3;
+            currentLevel = 0;
+            selectedLetter = null;
+            gameState = STATE.MENU;
+            particles = [];
+            screenFlash = 0;
+            jumpState.active = false;
+            epilogueFlags = {
+                firstHeight5: false,
+                firstJumpEscape: false,
+                firstStraight: false,
+                firstBossHit: false
+            };
+            randomEpilogues = [
+                "你刚刚路过了一颗垂死的星星。",
+                "星穹在注视着你。",
+                "风停的时候，你听见了宇宙的心跳。",
+                "每一座塔都是一首未完成的诗。",
+                "你走得太远，已经回不去了——但你也不想回去。"
+            ];
+            usedRandomEpilogues = [];
+            initMenu();
+            updateUI(lives, '?', '选择字母');
+            startBackgroundDrone();
+        }
+
+        // ---------- 主循环 ----------
+        function mainLoop() {
+            if (gameState === STATE.MENU) {
+                updateMenu();
+            } else if (gameState === STATE.JUMP) {
+                updateJumpScene();
+                updateParticles();
+            } else if (gameState === STATE.BATTLE) {
+                updateParticles();
+                if (screenFlash > 0) screenFlash *= 0.96;
+                if (screenFlash < 0.01) screenFlash = 0;
+            } else if (gameState === STATE.TRANSITION) {
+                updateParticles();
+            } else {
+                updateParticles();
+            }
+
+            ctx.clearRect(0, 0, W, H);
+
+            if (gameState === STATE.MENU) {
+                drawMenu();
+            } else if (gameState === STATE.JUMP) {
+                drawJumpScene();
+            } else if (gameState === STATE.BATTLE || gameState === STATE.TRANSITION) {
+                drawBackground();
+                drawBoard();
+                drawUIOverlay();
+
+                for (let p of particles) {
+                    ctx.globalAlpha = p.life;
+                    ctx.fillStyle = p.color;
+                    ctx.shadowBlur = p.glow ? 18 : 6;
+                    ctx.shadowColor = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size * p.life * 0.6 + 0.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.globalAlpha = 1;
+                ctx.shadowBlur = 0;
+
+                if (screenFlash > 0.01) {
+                    ctx.globalAlpha = screenFlash * 0.6;
+                    ctx.fillStyle = flashColor || '#ffffff';
+                    ctx.fillRect(0, 0, W, H);
+                    ctx.globalAlpha = 1;
+                }
+
+                if (gameState === STATE.TRANSITION) {
+                    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+                    ctx.fillRect(0, 0, W, H);
+                    ctx.fillStyle = '#facc15';
+                    ctx.font = 'bold 36px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.shadowColor = '#facc15';
+                    ctx.shadowBlur = 50;
+                    ctx.fillText('✦ 第 ' + (currentLevel + 1) + ' 关 ✦', W / 2, H / 2);
+                    ctx.shadowBlur = 0;
+                }
+            } else if (gameState === STATE.WIN || gameState === STATE.LOSE) {
+                drawBackground();
+                drawBoard();
+                ctx.fillStyle = 'rgba(0,0,0,0.7)';
+                ctx.fillRect(0, 0, W, H);
+                const isWin = gameState === STATE.WIN;
+                ctx.fillStyle = isWin ? '#facc15' : '#ef4444';
+                ctx.font = 'bold 52px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.shadowColor = isWin ? '#facc15' : '#ef4444';
+                ctx.shadowBlur = 60;
+                ctx.fillText(isWin ? '🏆 全部通关!' : '💀 陨落...', W / 2, H / 2 - 40);
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = 'rgba(255,255,255,0.4)';
+                ctx.font = '18px sans-serif';
+                ctx.fillText('点击或按任意键重新开始', W / 2, H / 2 + 60);
+            }
+
+            requestAnimationFrame(mainLoop);
+        }
+
+        // ---------- 启动 ----------
+        initMenu();
+        updateUI(lives, '?', '选择字母');
+        startBackgroundDrone();
+        mainLoop();
+
+        if (!CanvasRenderingContext2D.prototype.roundRect) {
+            CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+                if (r > w / 2) r = w / 2;
+                if (r > h / 2) r = h / 2;
+                this.moveTo(x + r, y);
+                this.arcTo(x + w, y, x + w, y + h, r);
+                this.arcTo(x + w, y + h, x, y + h, r);
+                this.arcTo(x, y + h, x, y, r);
+                this.arcTo(x, y, x + w, y, r);
+                return this;
+            };
+        }
+    </script>
+</body>
+</html>
