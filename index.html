@@ -557,6 +557,11 @@
             if (hand.length >= 3) {
                 const uniq = [...new Set(nums)];
                 if (uniq.length === hand.length && uniq[uniq.length - 1] - uniq[0] === hand.length - 1) return 'straight';
+                // A 也可作 14：支持 10-J-Q-K(-A) 高顺子
+                if (uniq.includes(1)) {
+                    const high = uniq.map(n => n === 1 ? 14 : n).sort((a, b) => a - b);
+                    if (high.length === hand.length && high[high.length - 1] - high[0] === hand.length - 1) return 'straight';
+                }
             }
             return 'none';
         }
@@ -745,8 +750,9 @@
             if (!dir || dir === 'forward') return null;
 
             const currentHeight = board[toRow][toCol].height;
-            if (currentHeight >= MAX_HEIGHT) {
-                statusSpan.textContent = '⚠️ 已达最高层！';
+            // 超过 MAX_HEIGHT 后仍可冒险续叠（硬顶 +2）：6层塌率20%、7层40%（见 checkCollapse）
+            if (currentHeight >= MAX_HEIGHT + 2) {
+                statusSpan.textContent = '⚠️ 塔已到极限，再叠必塌！';
                 return null;
             }
 
@@ -762,7 +768,13 @@
 
             sfxBuild();
             emitParticles(cellToX(toCol) + 20, cellToY(toRow) + 20, '#4ade80', 12);
-            statusSpan.textContent = isPlayer ? '🧱 叠了一块！' : 'Boss叠了一块！';
+            const newH = board[toRow][toCol].height;
+            if (newH > MAX_HEIGHT) {
+                const risk = Math.round((newH - MAX_HEIGHT) * 20);
+                statusSpan.textContent = `🧱 ${isPlayer ? '你' : 'Boss'}叠到 ${newH} 层！⚠️ 每步塌率 ${risk}%`;
+            } else {
+                statusSpan.textContent = isPlayer ? '🧱 叠了一块！' : 'Boss叠了一块！';
+            }
             return { dir };
         }
 
@@ -775,11 +787,11 @@
                 board[row][col].height = 0;
                 const owner = board[row][col].owner;
                 board[row][col].owner = null;
+                emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#ef4444', 40, 8);
+                statusSpan.textContent = owner === 'boss' ? '💥 Boss的塔塌了！' : '💥 你的塔塌了！';
+                sfxLose();
                 if (owner === 'player') { playerHeight = 0; return true; }
                 if (owner === 'boss') { bossHeight = 0; return true; }
-                emitParticles(cellToX(col) + 20, cellToY(row) + 20, '#ef4444', 40, 8);
-                statusSpan.textContent = '💥 塔塌了！';
-                sfxLose();
                 return true;
             }
             return false;
@@ -1652,6 +1664,7 @@
                 const dir = getBuildDirection(pos.row, pos.col, m.row, m.col);
                 if (dir && dir !== 'forward') {
                     if (bossHeight < MAX_HEIGHT) score += 15;
+                    else if (bossAggressiveness >= 1.5 && bossHeight < MAX_HEIGHT + 1) score += 8; // 后期关卡Boss也会冒险贪一层（6层塌率20%）
                 }
 
                 const hasCard = boardCards.some(bc => bc.row === m.row && bc.col === m.col);
@@ -1676,10 +1689,7 @@
                 const result = executeMove(best.row, best.col, false);
                 if (result.success) {
                     sfxMove();
-                    const collapsed = checkCollapse(best.row, best.col);
-                    if (collapsed) {
-                        if (board[best.row][best.col].owner === 'boss') { battleWin(); return; }
-                    }
+                    checkCollapse(best.row, best.col);
                     if (bossHeight <= 0) { battleWin(); return; }
                     if (playerHeight <= 0) { battleLose(); return; }
                 }
